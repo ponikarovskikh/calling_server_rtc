@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>🎥 Бесплатный Видео-Звонок</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      text-align: center;
+      padding: 20px;
+      background: #f9f9f9;
+      color: #333;
+    }
+    h1 { color: #2c3e50; }
+    video {
+      border: 2px solid #3498db;
+      margin: 15px;
+      background: #000;
+      border-radius: 12px;
+      box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+    }
+    #localVideo { transform: scaleX(-1); }
+    button {
+      padding: 12px 24px;
+      font-size: 16px;
+      margin: 10px;
+      background: #3498db;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.3s;
+    }
+    button:hover { background: #2980b9; }
+    input {
+      padding: 10px;
+      font-size: 16px;
+      width: 220px;
+      margin-right: 10px;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+    }
+    .status {
+      color: #7f8c8d;
+      font-size: 15px;
+      margin: 15px auto;
+      padding: 10px;
+      max-width: 500px;
+      background: #ecf0f1;
+      border-radius: 8px;
+      font-weight: 500;
+    }
+    .server-url {
+      font-size: 14px;
+      color: #e74c3c;
+      margin: 10px;
+      font-family: monospace;
+    }
+  </style>
+</head>
+<body>
+  <h1>📞 P2P Видео-Звонок (WebRTC + Socket.IO)</h1>
+
+  <!-- Показываем текущий URL сервера для дебага -->
+  <div class="server-url" id="serverUrl">Определение URL сервера...</div>
+
+  <div>
+    <input type="text" id="roomId" placeholder="ID комнаты" value="room123">
+    <button id="joinBtn">Присоединиться</button>
+  </div>
+
+  <div class="status" id="status">Статус: ожидание действий...</div>
+
+  <div>
+    <h3>📹 Ваше видео</h3>
+    <video id="localVideo" autoplay muted playsinline width="360"></video>
+  </div>
+
+  <div>
+    <h3>🎥 Видео собеседника</h3>
+    <video id="remoteVideo" autoplay playsinline width="360"></video>
+  </div>
+
+  <!-- Подключаем Socket.IO -->
+  <script src="/socket.io/socket.io.js"></script>
+
+  <script>
+    const localVideo = document.getElementById('localVideo');
+    const remoteVideo = document.getElementById('remoteVideo');
+    const joinBtn = document.getElementById('joinBtn');
+    const roomIdInput = document.getElementById('roomId');
+    const statusDiv = document.getElementById('status');
+    const serverUrlDiv = document.getElementById('serverUrl');
+
+    let localStream;
+    let peerConnection;
+    let currentRoomId;
+
+    // WebRTC конфиг (STUN от Google)
+    const rtcConfig = {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" }
+      ]
+    };
+
+    // Функция обновления статуса
+    function updateStatus(msg) {
+      statusDiv.innerText = `Статус: ${msg}`;
+      console.log('ℹ️', msg);
+    }
+
+    // Определяем URL сигнального сервера автоматически
+    const protocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const host = window.location.host; // включает порт, например: "10.120.32.82:3000"
+    const SIGNAL_SERVER_URL = `${protocol}${host}`;
+
+    serverUrlDiv.innerText = `Сервер: ${SIGNAL_SERVER_URL}`;
+
+    console.log('🔌 Подключаемся к сигнальному серверу:', SIGNAL_SERVER_URL);
+
+    // Опции сокета
+    const isLocalhost = location.hostname === 'localhost' || 
+                        location.hostname === '127.0.0.1' || 
+                        location.hostname.startsWith('192.168.') ||
+                        location.hostname.startsWith('10.');
+
+    const socketOptions = {
+      transports: ['websocket'],
+      upgrade: false,
+      secure: true,
+      reconnection: true,
+      reconnectionAttempts: 10,
+      timeout: 10000
+    };
+
+    // Только для локальной разработки — игнорировать ошибки сертификата
+    if (isLocalhost) {
+      socketOptions.rejectUnauthorized = false;
+      console.warn('⚠️ Используется rejectUnauthorized: false для локального хоста');
+    }
+
+    // Создаём сокет-соединение
+    const socket = io(SIGNAL_SERVER_URL, socketOptions);
+
+    // Обработка событий сокета
+    socket.on('connect', () => {
+      updateStatus('Подключено к серверу ✅');
+      console.log('✅ WebSocket соединение установлено');
+    });
+
+    socket.on('connect_error', (err) => {
+      updateStatus(`Ошибка подключения: ${err.message} 🌐`);
+      console.error('❌ Socket.IO Connect Error:', err);
+    });
+
+    socket.on('reconnect_attempt', () => {
+      updateStatus('Попытка переподключения...');
+    });
+
+    socket.on('reconnect', () => {
+      updateStatus('Переподключено ✅');
+    });
+
+    // Получаем доступ к камере и микрофону
+    async function startLocalStream() {
+      try {
+        updateStatus('Запрашиваем доступ к камере и микрофону...');
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        localVideo.srcObject = localStream;
+        updateStatus('Камера и микрофон активны ✅');
+      } catch (err) {
+        updateStatus(`Ошибка доступа: ${err.name} ❌`);
+        alert('Не удалось получить доступ к камере/микрофону: ' + err.message);
+        throw err;
+      }
+    }
+
+    // Создаём WebRTC соединение
+    function createPeerConnection() {
+      updateStatus('Создаём PeerConnection...');
+      peerConnection = new RTCPeerConnection(rtcConfig);
+
+      localStream.getTracks().forEach(track => {
+        peerConnection.addTrack(track, localStream);
+      });
+
+      peerConnection.ontrack = (event) => {
+        updateStatus('Получен медиапоток от собеседника ✅');
+        remoteVideo.srcObject = event.streams[0];
+      };
+
+      peerConnection.onicecandidate = (event) => {
+        if (event.candidate) {
+          socket.emit('signal', {
+            type: 'ice-candidate',
+            candidate: event.candidate,
+            roomId: currentRoomId
+          });
+          console.log('📤 ICE Candidate отправлен');
+        }
+      };
+
+      peerConnection.oniceconnectionstatechange = () => {
+        updateStatus(`ICE состояние: ${peerConnection.iceConnectionState}`);
+      };
+    }
+
+    // Обработка входящих сигналов
+    socket.on('signal', async (data) => {
+      if (!peerConnection) createPeerConnection();
+
+      try {
+        console.log('📥 Получен сигнал:', data.type);
+
+        if (data.type === 'offer') {
+          await peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          const answer = await peerConnection.createAnswer();
+          await peerConnection.setLocalDescription(answer);
+          socket.emit('signal', {
+            type: 'answer',
+            sdp: answer,
+            roomId: currentRoomId
+          });
+          updateStatus('Отправлен answer ✅');
+        }
+
+        if (data.type === 'answer') {
+          await peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          updateStatus('Получен answer ✅ Соединение установлено!');
+        }
+
+        if (data.type === 'ice-candidate') {
+          await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+          console.log('📥 ICE Candidate применён');
+        }
+      } catch (err) {
+        updateStatus(`Ошибка WebRTC: ${err.message} ❌`);
+        console.error('WebRTC Error:', err);
+      }
+    });
+
+    // Уведомления о пользователях
+    socket.on('user-connected', (userId) => {
+      updateStatus(`Пользователь ${userId} подключился 👤`);
+    });
+
+    socket.on('user-disconnected', (userId) => {
+      updateStatus(`Пользователь ${userId} отключился 🚪`);
+      // Можно очистить remoteVideo или показать уведомление
+    });
+
+    // Кнопка "Присоединиться"
+    joinBtn.onclick = async () => {
+      const roomId = roomIdInput.value.trim();
+      if (!roomId) return alert('Введите ID комнаты!');
+
+      currentRoomId = roomId;
+      updateStatus(`Присоединяемся к комнате "${roomId}"...`);
+
+      try {
+        await startLocalStream();
+        socket.emit('join-room', roomId);
+        createPeerConnection();
+
+        const offer = await peerConnection.createOffer();
+        await peerConnection.setLocalDescription(offer);
+        socket.emit('signal', {
+          type: 'offer',
+          sdp: offer,
+          roomId
+        });
+        updateStatus('Отправлен offer 📤 Ожидаем ответ...');
+      } catch (err) {
+        updateStatus(`Ошибка: ${err.message} ❌`);
+        console.error(err);
+      }
+    };
+  </script>
+</body>
+</html>
